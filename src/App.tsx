@@ -1,0 +1,43 @@
+import { useState } from "react";
+import { AudioWarning } from "./components/AudioWarning";
+import { BrowserCompatibility } from "./components/BrowserCompatibility";
+import { CaptureInstructions } from "./components/CaptureInstructions";
+import { CompletionScreen } from "./components/CompletionScreen";
+import { ErrorMessage } from "./components/ErrorMessage";
+import { FileSelection } from "./components/FileSelection";
+import { RecorderSetup } from "./components/RecorderSetup";
+import { RecordingPanel } from "./components/RecordingPanel";
+import { useMeetRecorder } from "./hooks/useMeetRecorder";
+import type { RecordingSettings } from "./types/recorder";
+
+const initialSettings: RecordingSettings = { name: "", quality: "padrao", includeMicrophone: false };
+
+function App() {
+  const [settings, setSettings] = useState<RecordingSettings>(initialSettings);
+  const recorder = useMeetRecorder();
+  const compatible = Object.values(recorder.compatibility).every(Boolean);
+
+  if (!compatible) return <BrowserCompatibility compatibility={recorder.compatibility} />;
+  if (recorder.status === "completed") return <CompletionScreen fileName={recorder.fileName ?? "gravação.webm"} durationMs={recorder.durationMs} onNew={recorder.reset} />;
+  if (recorder.status === "error") return <ErrorMessage message={recorder.error?.message ?? "Ocorreu um erro inesperado."} onReset={recorder.reset} />;
+  if (recorder.status === "audio-warning") return <AppShell><AudioWarning onBack={recorder.chooseAnotherTab} onContinue={() => void recorder.continueWithoutTabAudio(settings)} /></AppShell>;
+  if (recorder.status === "recording" || recorder.status === "paused") {
+    return <AppShell><RecordingPanel paused={recorder.status === "paused"} durationMs={recorder.durationMs} fileName={recorder.fileName ?? "gravação.webm"} quality={settings.quality} stream={recorder.previewStream} tabHasAudio={recorder.tabHasAudio} microphoneStatus={recorder.microphoneStatus} onPause={recorder.pause} onResume={recorder.resume} onFinalize={() => void recorder.finalizeRecording()} /></AppShell>;
+  }
+  if (recorder.status === "finalizing") return <AppShell><section className="centered-card compact"><span className="spinner" aria-hidden="true" /><h1>Finalizando e salvando…</h1><p>Os últimos blocos estão sendo gravados no arquivo escolhido.</p></section></AppShell>;
+
+  const selectingCapture = recorder.status === "requesting-capture";
+  return <AppShell>
+    <RecorderSetup settings={settings} setSettings={setSettings} />
+    <FileSelection fileName={recorder.fileName} onSelect={() => void recorder.selectFile(settings.name)} disabled={selectingCapture} />
+    {recorder.fileName && <CaptureInstructions busy={selectingCapture} onStart={() => void recorder.startCapture(settings)} />}
+    {recorder.error && <p className="inline-message" role="status">{recorder.error.message}</p>}
+    <p className="legal-note">Avise os participantes e obtenha as autorizações necessárias antes de iniciar uma gravação.</p>
+  </AppShell>;
+}
+
+function AppShell({ children }: { children: React.ReactNode }) {
+  return <main className="app-shell"><header className="site-header"><span className="logo-mark" aria-hidden="true">●</span><span>Meet Recorder <small>Local</small></span></header>{children}</main>;
+}
+
+export default App;
