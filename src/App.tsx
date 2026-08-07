@@ -28,6 +28,7 @@ function App() {
 
   const selectingCapture = recorder.status === "requesting-capture";
   return <AppShell>
+    <ProgressSteps fileSelected={Boolean(recorder.fileName)} />
     <RecorderSetup settings={settings} setSettings={setSettings} />
     <FileSelection fileName={recorder.fileName} onSelect={() => void recorder.selectFile(settings.name)} disabled={selectingCapture} />
     {recorder.fileName && <CaptureInstructions busy={selectingCapture} onStart={() => void recorder.startCapture(settings)} />}
@@ -37,7 +38,17 @@ function App() {
 }
 
 function AppShell({ children }: { children: React.ReactNode }) {
-  return <main className="app-shell"><header className="site-header"><span className="logo-mark" aria-hidden="true">●</span><span>Meet Recorder <small>Local</small></span></header>{children}</main>;
+  return <main className="app-shell"><header className="site-header"><a className="brand" href="/" aria-label="Meet Recorder — início"><span className="logo-mark" aria-hidden="true">●</span><span>Meet Recorder <small>Local</small></span></a><span className="local-badge"><span aria-hidden="true">⌁</span> Só no seu dispositivo</span></header>{children}</main>;
+}
+
+function ProgressSteps({ fileSelected }: { fileSelected: boolean }) {
+  return <nav className="progress-steps" aria-label="Etapas da gravação">
+    <span className="progress-step done"><b>1</b> Configure</span>
+    <span className={`progress-line${fileSelected ? " done" : ""}`} aria-hidden="true" />
+    <span className={`progress-step${fileSelected ? " done" : ""}`}><b>2</b> Salve o arquivo</span>
+    <span className={`progress-line${fileSelected ? " done" : ""}`} aria-hidden="true" />
+    <span className={`progress-step${fileSelected ? " active" : ""}`}><b>3</b> Selecione a aba</span>
+  </nav>;
 }
 
 export default App;
