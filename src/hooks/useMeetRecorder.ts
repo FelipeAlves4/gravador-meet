@@ -137,7 +137,7 @@ export function useMeetRecorder(): MeetRecorder {
         }
         if (recordingFailureRef.current) throw recordingFailureRef.current;
         if (writerRef.current) {
-          const result = await writerRef.current.close();
+          const result = await writerRef.current.close(duration);
           if (result) {
             const url = URL.createObjectURL(result);
             downloadUrlRef.current = url;

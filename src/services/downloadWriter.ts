@@ -1,8 +1,9 @@
+import { prepareWebmHeader, durationBytes } from "./webmDuration";
 import { LocalFileWriter } from "./localFileWriter";
 
 export interface RecordingWriter {
   write(chunk: Blob): Promise<void>;
-  close(): Promise<Blob | null>;
+  close(durationMs?: number): Promise<Blob | null>;
   abort(): Promise<void>;
   dispose(): Promise<void>;
 }
@@ -26,8 +27,15 @@ export class MemoryDownloadWriter implements RecordingWriter {
     this.size += chunk.size;
   }
 
-  async close(): Promise<Blob> {
+  async close(durationMs?: number): Promise<Blob> {
     if (this.failure) throw this.failure;
+    const first = this.chunks[0];
+    if (first && durationMs !== undefined) {
+      const prepared = await prepareWebmHeader(first);
+      if (prepared) {
+        this.chunks[0] = new Blob([prepared.blob.slice(0, prepared.offset), durationBytes(durationMs, prepared.scale), prepared.blob.slice(prepared.offset + 8)]);
+      }
+    }
     const result = new Blob(this.chunks, { type: "video/webm" });
     await this.dispose();
     return result;
@@ -40,7 +48,7 @@ export class MemoryDownloadWriter implements RecordingWriter {
 export function wrapDirectWriter(writer: LocalFileWriter): RecordingWriter {
   return {
     write: (chunk) => writer.write(chunk),
-    close: async () => { await writer.close(); return null; },
+    close: async (durationMs) => { await writer.close(durationMs); return null; },
     abort: () => writer.abort(),
     dispose: async () => {},
   };
@@ -58,7 +66,7 @@ export async function createPrivateDownloadWriter(): Promise<RecordingWriter> {
     const writer = new LocalFileWriter(await handle.createWritable());
     return {
       write: (chunk) => writer.write(chunk),
-      close: async () => { await writer.close(); return handle.getFile(); },
+      close: async (durationMs) => { await writer.close(durationMs); return handle.getFile(); },
       abort: async () => { await writer.abort(); await dispose(); },
       dispose,
     };
