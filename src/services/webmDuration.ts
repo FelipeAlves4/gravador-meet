@@ -23,7 +23,7 @@ function element(bytes: Uint8Array, start: number): Element {
   return { id: id.value, start, data, end: size.unknown ? bytes.length : data + size.value, unknown: size.unknown };
 }
 
-function sizeBytes(size: number): Uint8Array {
+function sizeBytes(size: number): Uint8Array<ArrayBuffer> {
   let width = 1;
   while (BigInt(size) >= (1n << BigInt(7 * width)) - 1n) width++;
   let value = BigInt(size) | (1n << BigInt(7 * width));
