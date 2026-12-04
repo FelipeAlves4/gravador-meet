@@ -15,22 +15,23 @@ const initialSettings: RecordingSettings = { name: "", quality: "padrao", includ
 function App() {
   const [settings, setSettings] = useState<RecordingSettings>(initialSettings);
   const recorder = useMeetRecorder();
-  const compatible = Object.values(recorder.compatibility).every(Boolean);
+  const { hasDisplayMedia, hasMediaRecorder, isSecureContext } = recorder.compatibility;
+  const compatible = hasDisplayMedia && hasMediaRecorder && isSecureContext;
 
   if (!compatible) return <BrowserCompatibility compatibility={recorder.compatibility} />;
-  if (recorder.status === "completed") return <CompletionScreen fileName={recorder.fileName ?? "gravação.webm"} durationMs={recorder.durationMs} onNew={recorder.reset} />;
+  if (recorder.status === "completed") return <CompletionScreen fileName={recorder.fileName ?? "gravação.webm"} durationMs={recorder.durationMs} downloadUrl={recorder.downloadUrl} onNew={recorder.reset} />;
   if (recorder.status === "error") return <ErrorMessage message={recorder.error?.message ?? "Ocorreu um erro inesperado."} onReset={recorder.reset} />;
   if (recorder.status === "audio-warning") return <AppShell><AudioWarning onBack={recorder.chooseAnotherTab} onContinue={() => void recorder.continueWithoutTabAudio(settings)} /></AppShell>;
   if (recorder.status === "recording" || recorder.status === "paused") {
     return <AppShell><RecordingPanel paused={recorder.status === "paused"} durationMs={recorder.durationMs} fileName={recorder.fileName ?? "gravação.webm"} quality={settings.quality} stream={recorder.previewStream} tabHasAudio={recorder.tabHasAudio} microphoneStatus={recorder.microphoneStatus} onPause={recorder.pause} onResume={recorder.resume} onFinalize={() => void recorder.finalizeRecording()} /></AppShell>;
   }
-  if (recorder.status === "finalizing") return <AppShell><section className="centered-card compact"><span className="spinner" aria-hidden="true" /><h1>Finalizando e salvando…</h1><p>Os últimos blocos estão sendo gravados no arquivo escolhido.</p></section></AppShell>;
+  if (recorder.status === "finalizing") return <AppShell><section className="centered-card compact"><span className="spinner" aria-hidden="true" /><h1>Finalizando e salvando…</h1><p>Os últimos blocos estão sendo processados. Não feche esta página.</p></section></AppShell>;
 
   const selectingCapture = recorder.status === "requesting-capture";
   return <AppShell>
     <ProgressSteps fileSelected={Boolean(recorder.fileName)} />
     <RecorderSetup settings={settings} setSettings={setSettings} />
-    <FileSelection fileName={recorder.fileName} onSelect={() => void recorder.selectFile(settings.name)} disabled={selectingCapture} />
+    <FileSelection fileName={recorder.fileName} saveMode={recorder.saveMode} compatibility={recorder.compatibility} onSelect={(mode) => void recorder.selectFile(settings.name, mode)} disabled={selectingCapture} />
     {recorder.fileName && <CaptureInstructions busy={selectingCapture} onStart={() => void recorder.startCapture(settings)} />}
     {recorder.error && <p className="inline-message" role="status">{recorder.error.message}</p>}
     <p className="legal-note">Avise os participantes e obtenha as autorizações necessárias antes de iniciar uma gravação.</p>

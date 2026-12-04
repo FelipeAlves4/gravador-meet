@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { mixStreams, requestMicrophone } from "../services/audioMixer";
 import { requestDisplayCapture, stopStream } from "../services/displayCapture";
-import { createLocalFileWriter, type LocalFileWriter } from "../services/localFileWriter";
+import { createLocalFileWriter } from "../services/localFileWriter";
+import { createPrivateDownloadWriter, MemoryDownloadWriter, wrapDirectWriter, type RecordingWriter } from "../services/downloadWriter";
 import { createRecorder } from "../services/mediaRecorder";
-import type { Compatibility, RecorderError, RecorderStatus, RecordingSettings } from "../types/recorder";
+import type { Compatibility, RecorderError, RecorderStatus, RecordingSettings, SaveMode } from "../types/recorder";
 import { QUALITY_BITRATES } from "../types/recorder";
 import { friendlyError } from "../utils/errorMessages";
 import { recordedDuration } from "../utils/formatDuration";
@@ -19,6 +20,8 @@ function getCompatibility(): Compatibility {
     hasDisplayMedia: typeof navigator.mediaDevices?.getDisplayMedia === "function",
     hasMediaRecorder: typeof window.MediaRecorder !== "undefined",
     hasFileSystemAccess: "showSaveFilePicker" in window && typeof window.showSaveFilePicker === "function",
+    hasPrivateStorage: typeof navigator.storage?.getDirectory === "function" &&
+      typeof FileSystemFileHandle !== "undefined" && typeof FileSystemFileHandle.prototype.createWritable === "function",
     isSecureContext: window.isSecureContext,
   };
 }
@@ -27,12 +30,14 @@ export interface MeetRecorder {
   status: RecorderStatus;
   compatibility: Compatibility;
   fileName: string | null;
+  saveMode: SaveMode | null;
+  downloadUrl: string | null;
   previewStream: MediaStream | null;
   tabHasAudio: boolean;
   microphoneStatus: "not-requested" | "active" | "denied";
   error: RecorderError | null;
   durationMs: number;
-  selectFile: (name: string) => Promise<void>;
+  selectFile: (name: string, mode: SaveMode) => Promise<void>;
   startCapture: (settings: RecordingSettings) => Promise<void>;
   continueWithoutTabAudio: (settings: RecordingSettings) => Promise<void>;
   chooseAnotherTab: () => void;
@@ -46,6 +51,8 @@ export function useMeetRecorder(): MeetRecorder {
   const compatibility = useMemo(getCompatibility, []);
   const [status, setStatus] = useState<RecorderStatus>("idle");
   const [fileName, setFileName] = useState<string | null>(null);
+  const [saveMode, setSaveMode] = useState<SaveMode | null>(null);
+  const [downloadUrl, setDownloadUrl] = useState<string | null>(null);
   const [previewStream, setPreviewStream] = useState<MediaStream | null>(null);
   const [tabHasAudio, setTabHasAudio] = useState(false);
   const [microphoneStatus, setMicrophoneStatus] = useState<"not-requested" | "active" | "denied">("not-requested");
@@ -59,7 +66,10 @@ export function useMeetRecorder(): MeetRecorder {
   const microphoneStreamRef = useRef<MediaStream | null>(null);
   const outputStreamRef = useRef<MediaStream | null>(null);
   const audioContextRef = useRef<AudioContext | null>(null);
-  const writerRef = useRef<LocalFileWriter | null>(null);
+  const writerRef = useRef<RecordingWriter | null>(null);
+  const completedWriterRef = useRef<RecordingWriter | null>(null);
+  const downloadUrlRef = useRef<string | null>(null);
+  const recordingFailureRef = useRef<unknown>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const stopPromiseRef = useRef<Promise<void> | null>(null);
   const stopResolverRef = useRef<(() => void) | null>(null);
@@ -68,7 +78,7 @@ export function useMeetRecorder(): MeetRecorder {
   const finalizationRef = useRef<Promise<void> | null>(null);
 
   const liveDuration = useRecordingTimer(startedAt, accumulatedMs);
-  useBeforeUnloadWarning(status === "recording" || status === "paused");
+  useBeforeUnloadWarning(status === "recording" || status === "paused" || status === "finalizing" || status === "requesting-capture" || (status === "completed" && !!downloadUrl));
 
   useEffect(() => {
     if (status === "recording" || status === "paused") {
@@ -125,7 +135,16 @@ export function useMeetRecorder(): MeetRecorder {
           recorder.stop();
           await stopPromiseRef.current;
         }
-        if (writerRef.current) await writerRef.current.close();
+        if (recordingFailureRef.current) throw recordingFailureRef.current;
+        if (writerRef.current) {
+          const result = await writerRef.current.close();
+          if (result) {
+            const url = URL.createObjectURL(result);
+            downloadUrlRef.current = url;
+            completedWriterRef.current = writerRef.current;
+            setDownloadUrl(url);
+          }
+        }
       } catch (finishError) {
         console.error("Falha ao finalizar gravação", finishError);
         failure = { message: friendlyError(finishError, "close"), detail: finishError };
@@ -150,10 +169,19 @@ export function useMeetRecorder(): MeetRecorder {
   const beginRecording = useCallback(async (settings: RecordingSettings) => {
     const displayStream = displayStreamRef.current;
     const fileHandle = fileHandleRef.current;
-    if (!displayStream || !fileHandle) return;
+    if (!displayStream || !saveMode || (saveMode === "direct" && !fileHandle)) return;
+    setStatus("requesting-capture");
+    recordingFailureRef.current = null;
 
     try {
-      writerRef.current = await createLocalFileWriter(fileHandle);
+      if (saveMode === "direct" && fileHandle) {
+        writerRef.current = wrapDirectWriter(await createLocalFileWriter(fileHandle));
+      } else if (saveMode === "opfs") {
+        try { writerRef.current = await createPrivateDownloadWriter(); }
+        catch { throw new Error("PRIVATE_STORAGE_UNAVAILABLE"); }
+      } else {
+        writerRef.current = new MemoryDownloadWriter();
+      }
       let microphoneStream: MediaStream | null = null;
       if (settings.includeMicrophone) {
         try {
@@ -167,6 +195,9 @@ export function useMeetRecorder(): MeetRecorder {
         }
       }
 
+      if (displayStream.getVideoTracks().every((track) => track.readyState === "ended")) {
+        throw new Error("CAPTURE_ENDED");
+      }
       const mixed = mixStreams(displayStream, microphoneStream);
       outputStreamRef.current = mixed.stream;
       audioContextRef.current = mixed.audioContext;
@@ -178,12 +209,14 @@ export function useMeetRecorder(): MeetRecorder {
       recorder.onstop = () => stopResolverRef.current?.();
       recorder.onerror = (event) => {
         console.error("MediaRecorder reportou erro", event);
+        recordingFailureRef.current = new Error("RECORDER_FAILED");
         setFailure("O navegador encontrou um erro durante a gravação.", event);
         void finalizeRecording();
       };
       recorder.ondataavailable = (event) => {
         if (event.data.size === 0 || !writerRef.current) return;
         void writerRef.current.write(event.data).catch((writeError) => {
+          recordingFailureRef.current = writeError;
           setFailure(friendlyError(writeError, "write"), writeError);
           void finalizeRecording();
         });
@@ -206,11 +239,18 @@ export function useMeetRecorder(): MeetRecorder {
       await releaseResources();
       setStatus("error");
     }
-  }, [finalizeRecording, releaseResources, setFailure]);
+  }, [finalizeRecording, releaseResources, saveMode, setFailure]);
 
-  const selectFile = useCallback(async (requestedName: string) => {
-    if (!compatibility.hasFileSystemAccess || !window.showSaveFilePicker) return;
+  const selectFile = useCallback(async (requestedName: string, mode: SaveMode) => {
     setError(null);
+    if (mode !== "direct") {
+      fileHandleRef.current = null;
+      setFileName(sanitizeFilename(requestedName));
+      setSaveMode(mode);
+      setStatus("file-selected");
+      return;
+    }
+    if (!window.showSaveFilePicker) return;
     try {
       const handle = await window.showSaveFilePicker({
         suggestedName: sanitizeFilename(requestedName),
@@ -218,6 +258,7 @@ export function useMeetRecorder(): MeetRecorder {
       });
       fileHandleRef.current = handle;
       setFileName(handle.name);
+      setSaveMode("direct");
       setStatus("file-selected");
     } catch (fileError) {
       if (fileError instanceof DOMException && fileError.name === "AbortError") {
@@ -226,10 +267,10 @@ export function useMeetRecorder(): MeetRecorder {
         setFailure(friendlyError(fileError, "file"), fileError);
       }
     }
-  }, [compatibility.hasFileSystemAccess, setFailure]);
+  }, [setFailure]);
 
   const startCapture = useCallback(async (settings: RecordingSettings) => {
-    if (!fileHandleRef.current) return;
+    if (!saveMode || (saveMode === "direct" && !fileHandleRef.current)) return;
     setError(null);
     setStatus("requesting-capture");
     try {
@@ -279,7 +320,7 @@ export function useMeetRecorder(): MeetRecorder {
         setStatus("file-selected");
       }
     }
-  }, [beginRecording, finalizeRecording, setFailure]);
+  }, [beginRecording, finalizeRecording, saveMode, setFailure]);
 
   const continueWithoutTabAudio = useCallback(async (settings: RecordingSettings) => {
     setError(null);
@@ -322,6 +363,13 @@ export function useMeetRecorder(): MeetRecorder {
     displayStreamRef.current = null;
     microphoneStreamRef.current = null;
     fileHandleRef.current = null;
+    if (downloadUrlRef.current) URL.revokeObjectURL(downloadUrlRef.current);
+    downloadUrlRef.current = null;
+    void completedWriterRef.current?.dispose();
+    completedWriterRef.current = null;
+    setDownloadUrl(null);
+    setSaveMode(null);
+    recordingFailureRef.current = null;
     setPreviewStream(null);
     setFileName(null);
     setTabHasAudio(false);
@@ -340,6 +388,8 @@ export function useMeetRecorder(): MeetRecorder {
     status,
     compatibility,
     fileName,
+    saveMode,
+    downloadUrl,
     previewStream,
     tabHasAudio,
     microphoneStatus,

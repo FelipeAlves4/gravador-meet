@@ -17,10 +17,13 @@ export interface RecordingSettings {
   includeMicrophone: boolean;
 }
 
+export type SaveMode = "direct" | "opfs" | "memory";
+
 export interface Compatibility {
   hasDisplayMedia: boolean;
   hasMediaRecorder: boolean;
   hasFileSystemAccess: boolean;
+  hasPrivateStorage: boolean;
   isSecureContext: boolean;
 }
 
